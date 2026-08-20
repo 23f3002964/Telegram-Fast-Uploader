@@ -3,19 +3,20 @@ import os
 import asyncio
 from pathlib import Path
 from telethon import TelegramClient, connection
+from telethon.sessions import StringSession
 
 CONFIG_DIR = Path.home() / ".config" / "tg_fast_uploader"
 CONFIG_DIR.mkdir(parents=True, exist_ok=True)
 CONFIG_FILE = CONFIG_DIR / "config.env"
-SESSION_FILE = CONFIG_DIR / "tg_session"
+STRING_SESSION_FILE = CONFIG_DIR / "session.string"
 
-# Remove any old corrupted session files before new login
+# Clean old sqlite lock-prone files
 for f in CONFIG_DIR.glob("tg_session*"):
     f.unlink(missing_ok=True)
 
 async def setup():
     print("=============================================")
-    print("   TELEGRAM FAST UPLOADER: FRESH AUTH        ")
+    print("   TELEGRAM FAST UPLOADER: ZERO-LOCK AUTH    ")
     print("=============================================")
 
     if len(sys.argv) >= 3:
@@ -28,17 +29,23 @@ async def setup():
     with open(CONFIG_FILE, "w") as f:
         f.write(f"API_ID={api_id}\nAPI_HASH={api_hash}\n")
 
+    string_session = StringSession()
     client = TelegramClient(
-        str(SESSION_FILE),
+        string_session,
         int(api_id),
         api_hash,
         connection=connection.ConnectionTcpAbridged
     )
     await client.start()
     
+    # Save StringSession in plain text (Zero SQLite Database Locks!)
+    session_str = client.session.save()
+    with open(STRING_SESSION_FILE, "w") as f:
+        f.write(session_str)
+
     me = await client.get_me()
     print(f"\n[SUCCESS] Connected to Telegram Account: {me.first_name} (@{me.username or 'NoUsername'})")
-    print("Session freshly generated & securely stored.")
+    print("Session permanently saved in memory/string format (Zero database locks).")
     print("Setup completed successfully!")
     await client.disconnect()
 

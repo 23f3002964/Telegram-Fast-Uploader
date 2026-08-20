@@ -1,5 +1,5 @@
 #!/bin/bash
-# High-Speed Telegram Uploader with Instant Clean Cancel
+# High-Speed Telegram Uploader with Direct Pipe & Auto-Clean
 set -euo pipefail
 
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
@@ -28,49 +28,37 @@ fi
 
 TOTAL_ITEMS=${#FILES[@]}
 
-PIPE=$(mktemp -u /tmp/tg_upload_pipe_XXXXXX)
-mkfifo "$PIPE"
-
 (
 "$VENV_PYTHON" "$UPLOADER_SCRIPT" "${FILES[@]}" 2>&1 | while IFS= read -r line; do
     if [[ "$line" == PROGRESS:* ]]; then
         IFS=':' read -r _ pct idx total name size speed eta <<< "$line"
         int_pct=${pct%.*}
         [ -z "$int_pct" ] && int_pct=0
-        echo "$int_pct" > "$PIPE" 2>/dev/null || exit 0
-        echo "# Uploading ($idx/$total): $name\nSize: $size  |  Speed: $speed\nETA (Time Remaining): $eta" > "$PIPE" 2>/dev/null || exit 0
+        echo "$int_pct"
+        echo "# Uploading ($idx/$total): $name\nSize: $size  |  Speed: $speed\nETA (Time Remaining): $eta"
     elif [[ "$line" == "STATUS:"* ]]; then
         msg="${line#STATUS:}"
-        echo "# $msg" > "$PIPE" 2>/dev/null || exit 0
+        echo "# $msg"
     elif [[ "$line" == "SUCCESS:"* ]]; then
-        echo "100" > "$PIPE" 2>/dev/null || exit 0
-        echo "# Uploaded successfully!" > "$PIPE" 2>/dev/null || exit 0
+        echo "100"
+        echo "# Uploaded successfully!"
+    elif [[ "$line" == "AUTH_REQUIRED" ]] || [[ "$line" == "CONFIG_REQUIRED" ]]; then
+        echo "# Error: Authentication required. Please re-run setup."
     elif [[ "$line" == ERROR:* ]]; then
-        echo "# ${line}" > "$PIPE" 2>/dev/null || exit 0
+        echo "# ${line}"
     fi
 done
-) &
-WORKER_PID=$!
+) | zenity --progress \
+           --title="Telegram High-Speed Upload" \
+           --text="Connecting to Telegram..." \
+           --percentage=0 \
+           --auto-close \
+           --auto-kill \
+           --width=460 \
+           --height=140 2>/dev/null || true
 
-cleanup() {
-    if kill -0 "$WORKER_PID" 2>/dev/null; then
-        kill -TERM "$WORKER_PID" 2>/dev/null || true
-        pkill -P "$WORKER_PID" 2>/dev/null || true
-        notify-send --app-name="Telegram Fast Uploader" "Upload Cancelled" "Upload process was stopped." -i dialog-warning 2>/dev/null || true
-    fi
-    rm -f "$PIPE"
-}
-trap cleanup EXIT INT TERM
-
-if zenity --progress \
-          --title="Telegram High-Speed Upload" \
-          --text="Connecting to Telegram..." \
-          --percentage=0 \
-          --auto-close \
-          --width=460 \
-          --height=140 < "$PIPE"; then
-    notify-send --app-name="Telegram Fast Uploader" \
-                -h string:desktop-entry:org.telegram.desktop \
-                -h string:synchronous:tg-upload-job \
-                "Upload Completed" "All selected files uploaded to Saved Messages!" -i telegram 2>/dev/null || true
-fi
+notify-send --app-name="Telegram Fast Uploader" \
+            -h string:desktop-entry:org.telegram.desktop \
+            -h string:synchronous:tg-upload-job \
+            "Upload Completed" "All selected files uploaded to Saved Messages!" -i telegram 2>/dev/null || true
+exit 0

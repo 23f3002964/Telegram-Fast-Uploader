@@ -7,11 +7,12 @@ import asyncio
 import subprocess
 from pathlib import Path
 from telethon import TelegramClient, connection
+from telethon.sessions import StringSession
 import cryptg
 
 CONFIG_DIR = Path.home() / ".config" / "tg_fast_uploader"
 CONFIG_FILE = CONFIG_DIR / "config.env"
-SESSION_FILE = CONFIG_DIR / "tg_session"
+STRING_SESSION_FILE = CONFIG_DIR / "session.string"
 
 MAX_WORKERS = 8
 CHUNK_SIZE_KB = 512
@@ -43,6 +44,15 @@ def load_config():
             elif line.startswith("API_HASH="):
                 api_hash = line.strip().split("=", 1)[1]
     return api_id, api_hash
+
+def get_session():
+    if STRING_SESSION_FILE.exists():
+        return StringSession(STRING_SESSION_FILE.read_text().strip())
+    # Fallback to sqlite if exists
+    legacy_file = CONFIG_DIR / "tg_session.session"
+    if legacy_file.exists():
+        return str(CONFIG_DIR / "tg_session")
+    return StringSession()
 
 def format_eta(seconds):
     if seconds <= 0:
@@ -124,7 +134,6 @@ async def handle_target(client, target_path, idx, total_targets):
         else:
             split_prefix = target.parent / f"{target.name}.tar.zst.part_"
             cmd = f"tar -C '{target.parent}' -cf - '{target.name}' | zstd -9 -T0 | split -b {CHUNK_SPLIT_SIZE_MB}M - '{split_prefix}'"
-            
             ACTIVE_SUBPROCESS = subprocess.Popen(cmd, shell=True, preexec_fn=os.setsid)
             ACTIVE_SUBPROCESS.wait()
             ACTIVE_SUBPROCESS = None
@@ -168,8 +177,9 @@ async def fast_upload():
         print("NO_FILES", flush=True)
         return
 
+    session_obj = get_session()
     client = TelegramClient(
-        str(SESSION_FILE),
+        session_obj,
         int(api_id),
         api_hash,
         connection=connection.ConnectionTcpAbridged,
