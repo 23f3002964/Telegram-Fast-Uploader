@@ -1,5 +1,5 @@
 #!/bin/bash
-# High-Speed Telegram Uploader with Grouped Notifications & Real-Time Progress
+# High-Speed Telegram Uploader with Dynamic ETA & Speed Details
 set -euo pipefail
 
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
@@ -31,11 +31,11 @@ TOTAL_ITEMS=${#FILES[@]}
 (
 "$VENV_PYTHON" "$UPLOADER_SCRIPT" "${FILES[@]}" 2>&1 | while IFS= read -r line; do
     if [[ "$line" == PROGRESS:* ]]; then
-        IFS=':' read -r _ pct idx total name size speed elapsed <<< "$line"
+        IFS=':' read -r _ pct idx total name size speed eta <<< "$line"
         int_pct=${pct%.*}
         [ -z "$int_pct" ] && int_pct=0
         echo "$int_pct"
-        echo "# Uploading ($idx/$total): $name\nSize: $size\nSpeed: $speed  |  Time: ${elapsed}s"
+        echo "# Uploading ($idx/$total): $name\nSize: $size  |  Speed: $speed\nETA (Time Remaining): $eta"
     elif [[ "$line" == "STATUS:"* ]]; then
         msg="${line#STATUS:}"
         echo "# $msg"

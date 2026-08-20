@@ -12,7 +12,6 @@ CONFIG_DIR = Path.home() / ".config" / "tg_fast_uploader"
 CONFIG_FILE = CONFIG_DIR / "config.env"
 SESSION_FILE = CONFIG_DIR / "tg_session"
 
-# Maximum Parallel Multi-Streams & High Throughput 512KB Chunks
 MAX_WORKERS = 8
 CHUNK_SIZE_KB = 512
 TG_LIMIT_BYTES = 2000 * 1024 * 1024  # 2.0 GB Limit
@@ -29,6 +28,18 @@ def load_config():
             elif line.startswith("API_HASH="):
                 api_hash = line.strip().split("=", 1)[1]
     return api_id, api_hash
+
+def format_eta(seconds):
+    if seconds <= 0:
+        return "0s"
+    m, s = divmod(int(seconds), 60)
+    h, m = divmod(m, 60)
+    if h > 0:
+        return f"{h}h {m}m"
+    elif m > 0:
+        return f"{m}m {s}s"
+    else:
+        return f"{s}s"
 
 async def upload_direct_file(client, file_path, idx, total_files, custom_name=None, caption=None):
     p = Path(file_path)
@@ -49,6 +60,15 @@ async def upload_direct_file(client, file_path, idx, total_files, custom_name=No
 
         percent = (current / total) * 100 if total > 0 else 0
         speed_bps = current / elapsed
+
+        # Calculate Remaining ETA
+        remaining_bytes = total - current
+        if speed_bps > 0 and remaining_bytes > 0:
+            eta_seconds = remaining_bytes / speed_bps
+            eta_str = format_eta(eta_seconds)
+        else:
+            eta_str = "Finishing..."
+
         if speed_bps >= 1048576:
             speed_str = f"{speed_bps / 1048576:.2f} MB/s"
         else:
@@ -56,7 +76,7 @@ async def upload_direct_file(client, file_path, idx, total_files, custom_name=No
 
         curr_mb = current / 1048576
         tot_mb = total / 1048576
-        print(f"PROGRESS:{percent:.1f}:{idx}:{total_files}:{file_name}:{curr_mb:.1f}MB/{tot_mb:.1f}MB:{speed_str}:{int(elapsed)}s", flush=True)
+        print(f"PROGRESS:{percent:.1f}:{idx}:{total_files}:{file_name}:{curr_mb:.1f}MB/{tot_mb:.1f}MB:{speed_str}:{eta_str}", flush=True)
 
     try:
         print(f"STATUS:Uploading {file_name} (Parallel Turbo Streams)...", flush=True)
@@ -77,19 +97,17 @@ async def handle_target(client, target_path, idx, total_targets):
     if not target.exists():
         return
 
-    # Case A: DIRECTORY -> Always needs archiving to preserve folder structure
+    # Folder Handling
     if target.is_dir():
         dir_size = sum(f.stat().st_size for f in target.glob('**/*') if f.is_file())
         print(f"STATUS:Preparing folder {target.name}...", flush=True)
         
-        # If folder size <= 2GB: Direct .tar archive with standard fast packing (No splitting needed)
         if dir_size <= TG_LIMIT_BYTES:
             archive_path = target.parent / f"{target.name}.tar"
             subprocess.run(["tar", "-C", str(target.parent), "-cf", str(archive_path), target.name], check=True)
             await upload_direct_file(client, str(archive_path), idx, total_targets)
             archive_path.unlink(missing_ok=True)
         else:
-            # Folder > 2GB: Compress with Zstd & Split into 1.9GB chunks
             split_prefix = target.parent / f"{target.name}.tar.zst.part_"
             cmd = f"tar -C '{target.parent}' -cf - '{target.name}' | zstd -9 -T0 | split -b {CHUNK_SPLIT_SIZE_MB}M - '{split_prefix}'"
             subprocess.run(cmd, shell=True, check=True)
@@ -102,17 +120,14 @@ async def handle_target(client, target_path, idx, total_targets):
                 part.unlink(missing_ok=True)
         return
 
-    # Case B: SINGLE FILE
+    # Single File Handling
     file_size = target.stat().st_size
 
-    # Rule 1: File <= 2GB -> ZERO COMPRESSION! Direct Pure Upload as original file!
     if file_size <= TG_LIMIT_BYTES:
-        print(f"STATUS:File is within 2GB limit ({file_size / 1024 / 1024:.1f} MB). Uploading original file directly...", flush=True)
+        print(f"STATUS:File is within 2GB limit. Uploading directly...", flush=True)
         await upload_direct_file(client, str(target), idx, total_targets)
         return
 
-    # Rule 2: File > 2GB -> Only then split into universal 1.9GB chunks
-    print(f"STATUS:File is {file_size / 1024 / 1024 / 1024:.2f} GB (> 2GB limit). Splitting into 1.9GB parts...", flush=True)
     split_prefix = target.parent / f"{target.name}.part_"
     cmd = f"split -b {CHUNK_SPLIT_SIZE_MB}M '{target}' '{split_prefix}'"
     subprocess.run(cmd, shell=True, check=True)
@@ -120,7 +135,7 @@ async def handle_target(client, target_path, idx, total_targets):
     parts = sorted(list(target.parent.glob(f"{target.name}.part_*")))
     num_parts = len(parts)
     for p_idx, part in enumerate(parts, 1):
-        cap = f"📦 Part {p_idx}/{num_parts} of '{target.name}'.\n💡 Merge command: cat {target.name}.part_* > '{target.name}' (or use 7-Zip/ZArchiver)." if p_idx == num_parts else f"📦 Part {p_idx}/{num_parts} of '{target.name}'"
+        cap = f"📦 Part {p_idx}/{num_parts} of '{target.name}'.\n💡 Merge command: cat {target.name}.part_* > '{target.name}'" if p_idx == num_parts else f"📦 Part {p_idx}/{num_parts} of '{target.name}'"
         await upload_direct_file(client, str(part), p_idx, num_parts, custom_name=part.name, caption=cap)
         part.unlink(missing_ok=True)
 
