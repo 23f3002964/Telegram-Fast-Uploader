@@ -7,7 +7,14 @@
 
 A high-performance, multi-connection Telegram uploader seamlessly integrated into the **Linux File Manager (GNOME Files / Nautilus)** right-click context menu.
 
-Standard Telegram Desktop uploads use a single connection stream which is often throttled by ISPs and server limits (1–3 MB/s). **Telegram-Fast-Uploader** splits file uploads into **parallel chunk streams** using multi-socket MTProto workers and C-accelerated Cryptg encryption, unlocking **5x to 10x faster upload speeds** directly to your **Saved Messages**.
+Standard Telegram Desktop uploads use a single connection stream which is often throttled by ISPs and server limits (1–3 MB/s). **Telegram-Fast-Uploader** splits file uploads into **parallel chunk streams** using **16 multi-socket MTProto workers** and C-accelerated Cryptg encryption, unlocking **5x to 10x faster upload speeds** directly to your **Saved Messages**.
+
+---
+
+## ⚡ What's New in v1.1.0 (Turbo Boost)
+- 🚀 **16 Parallel MTProto Sockets:** Upgraded from 6 to 16 concurrent chunk upload sockets for maximum bandwidth saturation.
+- 🌐 **Native IPv6 Peering:** Direct unthrottled routing to Telegram Datacenters bypassing ISP congestion.
+- ⚡ **Optimized Buffer Pipeline:** High-throughput 512KB chunking with non-blocking GUI updates.
 
 ---
 
@@ -18,14 +25,15 @@ flowchart TD
     A[Right Click File/Folder in Nautilus] --> B["Scripts -> Upload to Telegram (Fast)"]
     B --> C[Check 2GB Safety Limit]
     C --> D[Cryptg C-Accelerated Chunker 512KB]
-    D --> E[6x Multi-Threaded Parallel MTProto Workers]
-    E --> F[Live Zenity GUI Progress Bar]
-    F --> G[Telegram Cloud: Saved Messages]
-    G --> H[GNOME Desktop Notification Banner]
+    D --> E[16x Multi-Threaded Parallel MTProto Workers]
+    E --> F[Direct IPv6 Turbo Peering]
+    F --> G[Live Zenity GUI Progress Bar: Speed MB/s & Time]
+    G --> H[Telegram Cloud: Saved Messages]
+    H --> I[GNOME Desktop Notification Banner]
 ```
 
 1. **Right-Click Integration:** Runs natively as a Nautilus script (`~/.local/share/nautilus/scripts/`).
-2. **Chunking & Parallelism:** Uses `Telethon` + `Cryptg` with `workers=6` to push 512 KB chunks simultaneously across multiple data sockets.
+2. **Chunking & Parallelism:** Uses `Telethon` + `Cryptg` with `workers=16` to push 512 KB chunks simultaneously across multiple data sockets.
 3. **Live GUI Feedback:** Real-time progress bar powered by `zenity` showing:
    - Live Upload Speed (`MB/s` / `KB/s`)
    - Size Progress (`Uploaded MB / Total MB`)
