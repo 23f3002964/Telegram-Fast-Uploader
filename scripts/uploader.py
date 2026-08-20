@@ -1,6 +1,7 @@
 import os
 import sys
 import time
+import signal
 import shutil
 import asyncio
 import subprocess
@@ -16,6 +17,20 @@ MAX_WORKERS = 8
 CHUNK_SIZE_KB = 512
 TG_LIMIT_BYTES = 2000 * 1024 * 1024  # 2.0 GB Limit
 CHUNK_SPLIT_SIZE_MB = 1900           # 1.9 GB per split chunk
+
+ACTIVE_SUBPROCESS = None
+
+def handle_signal(sig, frame):
+    global ACTIVE_SUBPROCESS
+    if ACTIVE_SUBPROCESS and ACTIVE_SUBPROCESS.poll() is None:
+        try:
+            os.killpg(os.getpgid(ACTIVE_SUBPROCESS.pid), signal.SIGKILL)
+        except Exception:
+            pass
+    sys.exit(1)
+
+signal.signal(signal.SIGINT, handle_signal)
+signal.signal(signal.SIGTERM, handle_signal)
 
 def load_config():
     if not CONFIG_FILE.exists():
@@ -61,7 +76,6 @@ async def upload_direct_file(client, file_path, idx, total_files, custom_name=No
         percent = (current / total) * 100 if total > 0 else 0
         speed_bps = current / elapsed
 
-        # Calculate Remaining ETA
         remaining_bytes = total - current
         if speed_bps > 0 and remaining_bytes > 0:
             eta_seconds = remaining_bytes / speed_bps
@@ -93,11 +107,11 @@ async def upload_direct_file(client, file_path, idx, total_files, custom_name=No
         print(f"ERROR:{str(e)}", flush=True)
 
 async def handle_target(client, target_path, idx, total_targets):
+    global ACTIVE_SUBPROCESS
     target = Path(target_path)
     if not target.exists():
         return
 
-    # Folder Handling
     if target.is_dir():
         dir_size = sum(f.stat().st_size for f in target.glob('**/*') if f.is_file())
         print(f"STATUS:Preparing folder {target.name}...", flush=True)
@@ -110,7 +124,10 @@ async def handle_target(client, target_path, idx, total_targets):
         else:
             split_prefix = target.parent / f"{target.name}.tar.zst.part_"
             cmd = f"tar -C '{target.parent}' -cf - '{target.name}' | zstd -9 -T0 | split -b {CHUNK_SPLIT_SIZE_MB}M - '{split_prefix}'"
-            subprocess.run(cmd, shell=True, check=True)
+            
+            ACTIVE_SUBPROCESS = subprocess.Popen(cmd, shell=True, preexec_fn=os.setsid)
+            ACTIVE_SUBPROCESS.wait()
+            ACTIVE_SUBPROCESS = None
             
             parts = sorted(list(target.parent.glob(f"{target.name}.tar.zst.part_*")))
             num_parts = len(parts)
@@ -120,7 +137,6 @@ async def handle_target(client, target_path, idx, total_targets):
                 part.unlink(missing_ok=True)
         return
 
-    # Single File Handling
     file_size = target.stat().st_size
 
     if file_size <= TG_LIMIT_BYTES:
@@ -130,7 +146,9 @@ async def handle_target(client, target_path, idx, total_targets):
 
     split_prefix = target.parent / f"{target.name}.part_"
     cmd = f"split -b {CHUNK_SPLIT_SIZE_MB}M '{target}' '{split_prefix}'"
-    subprocess.run(cmd, shell=True, check=True)
+    ACTIVE_SUBPROCESS = subprocess.Popen(cmd, shell=True, preexec_fn=os.setsid)
+    ACTIVE_SUBPROCESS.wait()
+    ACTIVE_SUBPROCESS = None
 
     parts = sorted(list(target.parent.glob(f"{target.name}.part_*")))
     num_parts = len(parts)
