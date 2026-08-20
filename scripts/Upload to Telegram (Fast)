@@ -1,0 +1,44 @@
+#!/bin/bash
+# High-Speed Telegram Uploader Context Script
+set -euo pipefail
+
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
+export DISPLAY="${DISPLAY:-:0}"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+
+VENV_PYTHON="$HOME/.local/share/tg_fast_uploader/venv/bin/python3"
+UPLOADER_SCRIPT="$HOME/.local/share/tg_fast_uploader/uploader.py"
+CONFIG_FILE="$HOME/.config/tg_fast_uploader/config.env"
+
+FILES=()
+if [ -n "${NAUTILUS_SCRIPT_SELECTED_FILE_PATHS:-}" ]; then
+    while IFS= read -r line; do
+        [ -n "$line" ] && FILES+=("$line")
+    done <<< "$NAUTILUS_SCRIPT_SELECTED_FILE_PATHS"
+else
+    for arg in "$@"; do
+        FILES+=("$arg")
+    done
+fi
+
+[ ${#FILES[@]} -eq 0 ] && exit 1
+
+(
+"$VENV_PYTHON" "$UPLOADER_SCRIPT" "${FILES[@]}" 2>&1 | while IFS= read -r line; do
+    if [[ "$line" == PROGRESS:* ]]; then
+        IFS=':' read -r _ pct idx total name size speed elapsed <<< "$line"
+        int_pct=${pct%.*}
+        [ -z "$int_pct" ] && int_pct=0
+        echo "$int_pct"
+        echo "# Uploading ($idx/$total): $name\nSize: $size\nSpeed: $speed  |  Time: ${elapsed}s"
+    elif [[ "$line" == "SUCCESS:"* ]]; then
+        echo "100"
+        echo "# Uploaded successfully!"
+    elif [[ "$line" == ERROR:* ]]; then
+        echo "# ${line}"
+    fi
+done
+) | zenity --progress --title="Telegram High-Speed Upload" --text="Connecting..." --percentage=0 --auto-close --auto-kill --width=460 --height=140 2>/dev/null || true
+
+notify-send "Telegram Fast Uploader" "Files uploaded to Saved Messages successfully!" -i telegram 2>/dev/null || true
+exit 0
