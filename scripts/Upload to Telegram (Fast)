@@ -1,5 +1,5 @@
 #!/bin/bash
-# High-Speed Telegram Uploader Context Script
+# High-Speed Telegram Uploader with Grouped Notifications & Real-Time Progress
 set -euo pipefail
 
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
@@ -21,7 +21,12 @@ else
     done
 fi
 
-[ ${#FILES[@]} -eq 0 ] && exit 1
+if [ ${#FILES[@]} -eq 0 ]; then
+    notify-send --app-name="Telegram Uploader" "Telegram Uploader" "No files selected." -i dialog-warning 2>/dev/null || true
+    exit 1
+fi
+
+TOTAL_ITEMS=${#FILES[@]}
 
 (
 "$VENV_PYTHON" "$UPLOADER_SCRIPT" "${FILES[@]}" 2>&1 | while IFS= read -r line; do
@@ -31,14 +36,30 @@ fi
         [ -z "$int_pct" ] && int_pct=0
         echo "$int_pct"
         echo "# Uploading ($idx/$total): $name\nSize: $size\nSpeed: $speed  |  Time: ${elapsed}s"
+    elif [[ "$line" == "STATUS:"* ]]; then
+        msg="${line#STATUS:}"
+        echo "# $msg"
     elif [[ "$line" == "SUCCESS:"* ]]; then
+        name="${line#SUCCESS:}"
         echo "100"
-        echo "# Uploaded successfully!"
+        echo "# Uploaded successfully: $name"
+    elif [[ "$line" == "AUTH_REQUIRED" ]] || [[ "$line" == "CONFIG_REQUIRED" ]]; then
+        echo "# Error: Authentication required. Please re-run setup."
     elif [[ "$line" == ERROR:* ]]; then
         echo "# ${line}"
     fi
 done
-) | zenity --progress --title="Telegram High-Speed Upload" --text="Connecting..." --percentage=0 --auto-close --auto-kill --width=460 --height=140 2>/dev/null || true
+) | zenity --progress \
+           --title="Telegram High-Speed Upload" \
+           --text="Connecting to Telegram..." \
+           --percentage=0 \
+           --auto-close \
+           --auto-kill \
+           --width=460 \
+           --height=140 2>/dev/null || true
 
-notify-send "Telegram Fast Uploader" "Files uploaded to Saved Messages successfully!" -i telegram 2>/dev/null || true
+notify-send --app-name="Telegram Fast Uploader" \
+            -h string:desktop-entry:org.telegram.desktop \
+            -h string:synchronous:tg-upload-job \
+            "Upload Completed" "All selected files uploaded to Saved Messages!" -i telegram 2>/dev/null || true
 exit 0
