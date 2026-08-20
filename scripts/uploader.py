@@ -1,7 +1,9 @@
 import os
 import sys
 import time
+import shutil
 import asyncio
+import subprocess
 from pathlib import Path
 from telethon import TelegramClient, connection
 import cryptg
@@ -13,6 +15,8 @@ SESSION_FILE = CONFIG_DIR / "tg_session"
 # Maximum Parallel Multi-Streams & High Throughput 512KB Chunks
 MAX_WORKERS = 8
 CHUNK_SIZE_KB = 512
+TG_LIMIT_BYTES = 2000 * 1024 * 1024  # 2.0 GB Limit
+CHUNK_SPLIT_SIZE_MB = 1900           # 1.9 GB per split chunk
 
 def load_config():
     if not CONFIG_FILE.exists():
@@ -26,17 +30,10 @@ def load_config():
                 api_hash = line.strip().split("=", 1)[1]
     return api_id, api_hash
 
-async def upload_single_file(client, file_path, idx, total_files):
+async def upload_direct_file(client, file_path, idx, total_files, custom_name=None, caption=None):
     p = Path(file_path)
-    if not p.exists() or not p.is_file():
-        return
     file_size = p.stat().st_size
-    file_name = p.name
-
-    if file_size > 2000 * 1024 * 1024:
-        print(f"ERROR:File '{file_name}' exceeds 2GB limit ({file_size / 1024 / 1024 / 1024:.2f} GB).", flush=True)
-        return
-
+    file_name = custom_name or p.name
     start_time = time.time()
     last_print = [start_time]
 
@@ -62,10 +59,11 @@ async def upload_single_file(client, file_path, idx, total_files):
         print(f"PROGRESS:{percent:.1f}:{idx}:{total_files}:{file_name}:{curr_mb:.1f}MB/{tot_mb:.1f}MB:{speed_str}:{int(elapsed)}s", flush=True)
 
     try:
-        print(f"STATUS:Uploading {file_name} (Fast Turbo Streams)...", flush=True)
+        print(f"STATUS:Uploading {file_name} (Parallel Turbo Streams)...", flush=True)
         await client.send_file(
             'me',
             file_path,
+            caption=caption,
             progress_callback=callback,
             part_size_kb=CHUNK_SIZE_KB,
             workers=MAX_WORKERS
@@ -73,6 +71,58 @@ async def upload_single_file(client, file_path, idx, total_files):
         print(f"SUCCESS:{file_name}", flush=True)
     except Exception as e:
         print(f"ERROR:{str(e)}", flush=True)
+
+async def handle_target(client, target_path, idx, total_targets):
+    target = Path(target_path)
+    if not target.exists():
+        return
+
+    # Case A: DIRECTORY -> Always needs archiving to preserve folder structure
+    if target.is_dir():
+        dir_size = sum(f.stat().st_size for f in target.glob('**/*') if f.is_file())
+        print(f"STATUS:Preparing folder {target.name}...", flush=True)
+        
+        # If folder size <= 2GB: Direct .tar archive with standard fast packing (No splitting needed)
+        if dir_size <= TG_LIMIT_BYTES:
+            archive_path = target.parent / f"{target.name}.tar"
+            subprocess.run(["tar", "-C", str(target.parent), "-cf", str(archive_path), target.name], check=True)
+            await upload_direct_file(client, str(archive_path), idx, total_targets)
+            archive_path.unlink(missing_ok=True)
+        else:
+            # Folder > 2GB: Compress with Zstd & Split into 1.9GB chunks
+            split_prefix = target.parent / f"{target.name}.tar.zst.part_"
+            cmd = f"tar -C '{target.parent}' -cf - '{target.name}' | zstd -9 -T0 | split -b {CHUNK_SPLIT_SIZE_MB}M - '{split_prefix}'"
+            subprocess.run(cmd, shell=True, check=True)
+            
+            parts = sorted(list(target.parent.glob(f"{target.name}.tar.zst.part_*")))
+            num_parts = len(parts)
+            for p_idx, part in enumerate(parts, 1):
+                cap = f"📦 Part {p_idx}/{num_parts} of folder '{target.name}'.\n💡 Extract all parts together using 7-Zip, WinRAR, or Archive Manager." if p_idx == num_parts else f"📦 Part {p_idx}/{num_parts} of '{target.name}'"
+                await upload_direct_file(client, str(part), p_idx, num_parts, custom_name=part.name, caption=cap)
+                part.unlink(missing_ok=True)
+        return
+
+    # Case B: SINGLE FILE
+    file_size = target.stat().st_size
+
+    # Rule 1: File <= 2GB -> ZERO COMPRESSION! Direct Pure Upload as original file!
+    if file_size <= TG_LIMIT_BYTES:
+        print(f"STATUS:File is within 2GB limit ({file_size / 1024 / 1024:.1f} MB). Uploading original file directly...", flush=True)
+        await upload_direct_file(client, str(target), idx, total_targets)
+        return
+
+    # Rule 2: File > 2GB -> Only then split into universal 1.9GB chunks
+    print(f"STATUS:File is {file_size / 1024 / 1024 / 1024:.2f} GB (> 2GB limit). Splitting into 1.9GB parts...", flush=True)
+    split_prefix = target.parent / f"{target.name}.part_"
+    cmd = f"split -b {CHUNK_SPLIT_SIZE_MB}M '{target}' '{split_prefix}'"
+    subprocess.run(cmd, shell=True, check=True)
+
+    parts = sorted(list(target.parent.glob(f"{target.name}.part_*")))
+    num_parts = len(parts)
+    for p_idx, part in enumerate(parts, 1):
+        cap = f"📦 Part {p_idx}/{num_parts} of '{target.name}'.\n💡 Merge command: cat {target.name}.part_* > '{target.name}' (or use 7-Zip/ZArchiver)." if p_idx == num_parts else f"📦 Part {p_idx}/{num_parts} of '{target.name}'"
+        await upload_direct_file(client, str(part), p_idx, num_parts, custom_name=part.name, caption=cap)
+        part.unlink(missing_ok=True)
 
 async def fast_upload():
     api_id, api_hash = load_config()
@@ -85,7 +135,6 @@ async def fast_upload():
         print("NO_FILES", flush=True)
         return
 
-    # Ultra-Fast ConnectionTcpAbridged + Auto-Reconnect
     client = TelegramClient(
         str(SESSION_FILE),
         int(api_id),
@@ -101,9 +150,9 @@ async def fast_upload():
         await client.disconnect()
         return
 
-    total_files = len(files_to_upload)
-    for idx, file_path in enumerate(files_to_upload, 1):
-        await upload_single_file(client, file_path, idx, total_files)
+    total_items = len(files_to_upload)
+    for idx, target_path in enumerate(files_to_upload, 1):
+        await handle_target(client, target_path, idx, total_items)
 
     await client.disconnect()
 
